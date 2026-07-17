@@ -1,0 +1,18 @@
+# Local environment variables containing API keys
+.env
+
+# Node dependencies and build files
+node_modules/
+package-lock.json
+
+# Python build and cache files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# System and task logs
+.gemini/
+logs/
+*.log
