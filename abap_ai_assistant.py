@@ -22,6 +22,39 @@ COLOR_SUCCESS_HOVER = "#059669" # Darker Emerald
 COLOR_ERROR = "#EF4444"       # Crimson Red
 COLOR_CODE_BG = "#111827"     # Very dark code-block background
 
+class PlaceholderText(tk.Text):
+    def __init__(self, master=None, placeholder="", placeholder_color="#6B7280", color="#F3F4F6", **kwargs):
+        super().__init__(master, **kwargs)
+        self.placeholder = placeholder
+        self.placeholder_color = placeholder_color
+        self.color = color
+        
+        self.bind("<FocusIn>", self._focus_in)
+        self.bind("<FocusOut>", self._focus_out)
+        self.put_placeholder()
+        
+    def put_placeholder(self):
+        self.config(fg=self.placeholder_color)
+        self.delete("1.0", "end")
+        self.insert("1.0", self.placeholder)
+        self.is_placeholder = True
+        
+    def _focus_in(self, event):
+        if self.is_placeholder:
+            self.delete("1.0", "end")
+            self.config(fg=self.color)
+            self.is_placeholder = False
+            
+    def _focus_out(self, event):
+        if not self.get("1.0", "end-1c").strip():
+            self.put_placeholder()
+            
+    def get_text(self):
+        if self.is_placeholder:
+            return ""
+        return self.get("1.0", "end-1c").strip()
+
+
 class AbapAiAssistantApp:
     def __init__(self, root):
         self.root = root
@@ -32,7 +65,7 @@ class AbapAiAssistantApp:
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
         width = 480
-        height = 700
+        height = 720
         x = max(screen_width - width - 50, 100)
         y = max((screen_height - height) // 2 - 50, 50)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
@@ -43,6 +76,7 @@ class AbapAiAssistantApp:
         self.api_running = False
         self.extracted_code = None
         self.always_on_top_var = tk.BooleanVar(value=True)
+        self.current_mode = "review" # "review" or "generate"
         
         # Background thread communication
         self.api_response_text = ""
@@ -109,8 +143,53 @@ class AbapAiAssistantApp:
         inner_ctrl = tk.Frame(ctrl_frame, bg=COLOR_CARD, padx=15, pady=15)
         inner_ctrl.pack(fill="both")
         
+        # Tab selector row
+        tab_row = tk.Frame(inner_ctrl, bg=COLOR_CARD)
+        tab_row.pack(fill="x", pady=(0, 10))
+        
+        self.btn_tab_review = tk.Button(
+            tab_row,
+            text="Review Code",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=10,
+            pady=6,
+            cursor="hand2",
+            command=lambda: self.switch_mode("review")
+        )
+        self.btn_tab_review.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        
+        self.btn_tab_generate = tk.Button(
+            tab_row,
+            text="Generate Report",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=10,
+            pady=6,
+            cursor="hand2",
+            command=lambda: self.switch_mode("generate")
+        )
+        self.btn_tab_generate.pack(side="right", fill="x", expand=True, padx=(2, 0))
+        
+        # Bind hovers to tabs
+        self.btn_tab_review.bind("<Enter>", lambda e: self.btn_tab_review.config(bg=COLOR_ACCENT_HOVER) if self.current_mode != "review" else None)
+        self.btn_tab_review.bind("<Leave>", lambda e: self.btn_tab_review.config(bg=COLOR_CARD) if self.current_mode != "review" else None)
+        self.btn_tab_generate.bind("<Enter>", lambda e: self.btn_tab_generate.config(bg=COLOR_ACCENT_HOVER) if self.current_mode != "generate" else None)
+        self.btn_tab_generate.bind("<Leave>", lambda e: self.btn_tab_generate.config(bg=COLOR_CARD) if self.current_mode != "generate" else None)
+        
+        # Panel container (pack toggle)
+        self.panel_container = tk.Frame(inner_ctrl, bg=COLOR_CARD)
+        self.panel_container.pack(fill="both", expand=True, pady=(0, 10))
+        
+        # Review Panel
+        self.review_panel = tk.Frame(self.panel_container, bg=COLOR_CARD)
+        
         instructions = tk.Label(
-            inner_ctrl,
+            self.review_panel,
             text="Open an ABAP program in SE38/SE80 edit mode, then click review below.",
             font=("Segoe UI", 9),
             bg=COLOR_CARD,
@@ -120,30 +199,66 @@ class AbapAiAssistantApp:
         )
         instructions.pack(anchor="w", pady=(0, 10))
         
-        # Actions Row
-        actions_row = tk.Frame(inner_ctrl, bg=COLOR_CARD)
-        actions_row.pack(fill="x")
-        
-        # Review Button
         self.review_btn = self.create_flat_button(
-            actions_row,
+            self.review_panel,
             text="Review Current Code",
             command=self.trigger_review,
             bg_color=COLOR_ACCENT,
             hover_color=COLOR_ACCENT_HOVER
         )
-        self.review_btn.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        self.review_btn.pack(fill="x")
         
-        # Insert Button
+        # Generate Panel
+        self.generate_panel = tk.Frame(self.panel_container, bg=COLOR_CARD)
+        
+        desc_label = tk.Label(
+            self.generate_panel,
+            text="Report Description:",
+            font=("Segoe UI", 9, "bold"),
+            bg=COLOR_CARD,
+            fg=COLOR_TEXT_MAIN
+        )
+        desc_label.pack(anchor="w", pady=(0, 5))
+        
+        # Placeholder text box
+        self.desc_input = PlaceholderText(
+            self.generate_panel,
+            placeholder="Describe the report you want, e.g. 'Report showing all sales orders above ₹10,000 for last month'",
+            bg=COLOR_CODE_BG,
+            fg=COLOR_TEXT_MAIN,
+            insertbackground=COLOR_TEXT_MAIN,
+            font=("Segoe UI", 9),
+            height=4,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=0,
+            wrap="word"
+        )
+        self.desc_input.pack(fill="x", pady=(0, 10))
+        
+        self.generate_btn = self.create_flat_button(
+            self.generate_panel,
+            text="Generate Report",
+            command=self.trigger_generate,
+            bg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER
+        )
+        self.generate_btn.pack(fill="x")
+        
+        # Divider Line
+        divider = tk.Frame(inner_ctrl, height=1, bg=COLOR_BORDER)
+        divider.pack(fill="x", pady=(5, 10))
+        
+        # Insert Button (full-width shared insert button)
         self.insert_btn = self.create_flat_button(
-            actions_row,
+            inner_ctrl,
             text="Insert AI Suggestion",
             command=self.trigger_insert,
             bg_color=COLOR_SUCCESS,
             hover_color=COLOR_SUCCESS_HOVER
         )
         self.set_button_state(self.insert_btn, "disabled", COLOR_SUCCESS)
-        self.insert_btn.pack(side="right", fill="x", expand=True, padx=(5, 0))
+        self.insert_btn.pack(fill="x")
         
         # 3. Output Section
         output_label = tk.Label(
@@ -173,7 +288,7 @@ class AbapAiAssistantApp:
             pady=10
         )
         self.text_area.pack(fill="both", expand=True)
-        self.text_area.insert("1.0", "No review fetched yet. Click 'Review Current Code' to grab the active editor text.")
+        self.text_area.insert("1.0", "No review fetched yet. Click 'Review Current Code' or switch to 'Generate Report' to create code.")
         self.text_area.config(state="disabled")
         
         # 4. Status Bar
@@ -189,6 +304,19 @@ class AbapAiAssistantApp:
             padx=10
         )
         self.status_label.pack(side="left")
+
+    def switch_mode(self, mode):
+        self.current_mode = mode
+        if mode == "review":
+            self.btn_tab_review.config(bg=COLOR_ACCENT, fg="#FFFFFF")
+            self.btn_tab_generate.config(bg=COLOR_CARD, fg=COLOR_TEXT_MUTED)
+            self.generate_panel.pack_forget()
+            self.review_panel.pack(fill="both", expand=True)
+        else:
+            self.btn_tab_review.config(bg=COLOR_CARD, fg=COLOR_TEXT_MUTED)
+            self.btn_tab_generate.config(bg=COLOR_ACCENT, fg="#FFFFFF")
+            self.review_panel.pack_forget()
+            self.generate_panel.pack(fill="both", expand=True)
 
     # Helper to generate beautiful flat buttons
     def create_flat_button(self, parent, text, command, bg_color, hover_color):
@@ -501,7 +629,43 @@ class AbapAiAssistantApp:
         # Start background execution
         self.api_response_text = ""
         self.api_error = ""
-        api_thread = threading.Thread(target=self.call_claude_api, args=(code_content,), daemon=True)
+        system_prompt = "You are an expert SAP ABAP developer. Review the following ABAP code for bugs, performance issues, and bad practices. Suggest specific fixes."
+        api_thread = threading.Thread(target=self.call_claude_api, args=(code_content, system_prompt), daemon=True)
+        api_thread.start()
+        
+        # Monitor thread status
+        self.animation_step = 0
+        self.root.after(100, self.monitor_api_thread)
+
+    def trigger_generate(self):
+        if self.api_running:
+            return
+            
+        desc_content = self.desc_input.get_text()
+        if not desc_content:
+            messagebox.showwarning("Empty Description", "Please enter a description for the report you want to generate.")
+            return
+            
+        # Clear previous states
+        self.extracted_code = None
+        self.set_button_state(self.insert_btn, "disabled", COLOR_SUCCESS)
+        
+        # Prepare for API call
+        self.api_running = True
+        self.set_button_state(self.generate_btn, "disabled", COLOR_ACCENT)
+        self.update_status("Calling OpenRouter API...")
+        
+        # Clear UI text box
+        self.text_area.config(state="normal")
+        self.text_area.delete("1.0", "end")
+        self.text_area.insert("1.0", "Generating ABAP report code with DeepSeek-v4-Flash via OpenRouter...\nThis might take a moment. Please wait.")
+        self.text_area.config(state="disabled")
+        
+        # Start background execution
+        self.api_response_text = ""
+        self.api_error = ""
+        system_prompt = "You are an expert SAP ABAP developer. Generate clean, working ABAP report code based on the user's description. Include comments explaining key logic. Wrap the code in a ```abap code block."
+        api_thread = threading.Thread(target=self.call_claude_api, args=(desc_content, system_prompt), daemon=True)
         api_thread.start()
         
         # Monitor thread status
@@ -519,11 +683,14 @@ class AbapAiAssistantApp:
             self.root.after(150, self.monitor_api_thread)
         else:
             # Thread finished
-            self.set_button_state(self.review_btn, "normal", COLOR_ACCENT)
+            if self.current_mode == "review":
+                self.set_button_state(self.review_btn, "normal", COLOR_ACCENT)
+            else:
+                self.set_button_state(self.generate_btn, "normal", COLOR_ACCENT)
             
             if self.api_error:
                 messagebox.showerror("API Error", self.api_error)
-                self.update_status("Review failed", is_error=True)
+                self.update_status("Request failed", is_error=True)
                 
                 # Show error message inside text area
                 self.text_area.config(state="normal")
@@ -542,7 +709,7 @@ class AbapAiAssistantApp:
                 else:
                     self.update_status("Done. No clean code block found to insert.")
 
-    def call_claude_api(self, code_content):
+    def call_claude_api(self, code_content, system_prompt):
         # We keep the method name to avoid modifying other callers in the script
         try:
             api_key = self.get_api_key()
@@ -561,7 +728,7 @@ class AbapAiAssistantApp:
                 "messages": [
                     {
                         "role": "system", 
-                        "content": "You are an expert SAP ABAP developer. Review the following ABAP code for bugs, performance issues, and bad practices. Suggest specific fixes."
+                        "content": system_prompt
                     },
                     {
                         "role": "user", 
