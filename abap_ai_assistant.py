@@ -258,23 +258,37 @@ class AbapAiAssistantApp:
             if not application:
                 return None, "SAP GUI Scripting is disabled. Enable it in SAP Logon options."
             
-            # Retrieve active session
-            try:
-                session = application.ActiveSession
-                if session:
-                    return session, None
-            except Exception:
-                pass
+            # Enumerate ALL connections and sessions to find one with an active window containing "ABAP Editor" or related
+            candidate_session = None
+            first_found_session = None
             
-            # Fallback traversal
-            if application.Connections.Count > 0:
-                for i in range(application.Connections.Count):
-                    conn = application.Connections.Item(i)
-                    if conn.Sessions.Count > 0:
-                        for j in range(conn.Sessions.Count):
-                            sess = conn.Sessions.Item(j)
-                            if sess:
-                                return sess, None
+            for i in range(application.Connections.Count):
+                conn = application.Connections.Item(i)
+                for j in range(conn.Sessions.Count):
+                    session = conn.Sessions.Item(j)
+                    if session:
+                        if not first_found_session:
+                            first_found_session = session
+                        try:
+                            title = getattr(session.ActiveWindow, "Text", "")
+                            # Title match to find the active ABAP editor window
+                            if "ABAP" in title or "Editor" in title or "SE38" in title or "SE80" in title:
+                                candidate_session = session
+                                break
+                        except Exception:
+                            pass
+                if candidate_session:
+                    break
+            
+            selected_session = candidate_session or first_found_session
+            if not selected_session:
+                try:
+                    selected_session = application.ActiveSession
+                except Exception:
+                    pass
+            
+            if selected_session:
+                return selected_session, None
                                 
             return None, "No active SAP sessions found. Please open an SAP GUI session."
         except Exception as e:
@@ -283,39 +297,73 @@ class AbapAiAssistantApp:
                 return None, "SAP GUI Scripting is disabled. Ask your SAP admin to enable it."
             return None, f"Failed to connect to SAP GUI: {err_msg}\nEnsure SAP is running and scripting is enabled."
 
-    def find_abap_editor(self, control):
-        # Check if current control matches GuiTextedit (GuiShell of SubType "TextEdit")
+    def is_abap_editor_control(self, control):
         try:
             c_type = getattr(control, "Type", "")
             c_subtype = getattr(control, "SubType", "")
+            c_name = getattr(control, "Name", "")
+            
+            # Match 1: Standard GuiShell of SubType TextEdit
             if c_type == "GuiShell" and c_subtype == "TextEdit":
-                return control
+                return True
+                
+            # Match 2: Control Type contains TextEdit or GuiTextedit directly
+            if "textedit" in c_type.lower() or "textedit" in c_subtype.lower():
+                return True
+                
+            # Match 3: Control Name contains TEXTEDIT or EDITOR
+            if "textedit" in c_name.upper() or "EDITOR" in c_name.upper():
+                # Verify it supports text retrieval/manipulation interface
+                if hasattr(control, "Text") or hasattr(control, "text") or hasattr(control, "GetLineText"):
+                    return True
         except Exception:
             pass
-        
-        # Recursively traverse children
+        return False
+
+    def find_abap_editor_recursive(self, control, depth=0, log_lines=None):
+        if log_lines is None:
+            log_lines = []
+            
+        indent = "  " * depth
+        try:
+            c_id = getattr(control, "Id", "None")
+            c_type = getattr(control, "Type", "None")
+            c_subtype = getattr(control, "SubType", "None")
+            c_name = getattr(control, "Name", "None")
+            log_line = f"{indent}- ID: {c_id} | Type: {c_type} | SubType: {c_subtype} | Name: {c_name}"
+            log_lines.append(log_line)
+            print(log_line)
+        except Exception as e:
+            log_lines.append(f"{indent}- Error: {e}")
+            
+        if self.is_abap_editor_control(control):
+            return control, log_lines
+            
         try:
             children = getattr(control, "Children", None)
             if children:
-                # Iterate children
                 try:
                     for child in children:
-                        result = self.find_abap_editor(child)
+                        result, _ = self.find_abap_editor_recursive(child, depth + 1, log_lines)
                         if result:
-                            return result
+                            return result, log_lines
                 except Exception:
-                    # Index fallback
                     try:
                         for i in range(children.Count):
                             child = children.Item(i)
-                            result = self.find_abap_editor(child)
+                            result, _ = self.find_abap_editor_recursive(child, depth + 1, log_lines)
                             if result:
-                                return result
+                                return result, log_lines
                     except Exception:
                         pass
         except Exception:
             pass
-        return None
+            
+        return None, log_lines
+
+    def find_abap_editor(self, control):
+        editor, _ = self.find_abap_editor_recursive(control, 0, [])
+        return editor
 
     def get_editor_text(self, editor):
         # Try both capitalizations of Text property
@@ -376,20 +424,50 @@ class AbapAiAssistantApp:
             
         self.update_status("Connecting to SAP GUI...")
         
-        # 1. Connect to SAP and find active editor
+        # 1. Connect to SAP and find active session
         session, err = self.get_sap_session()
         if err:
             messagebox.showerror("SAP GUI Connection Error", err)
             self.update_status("Connection error", is_error=True)
             return
             
+        # 5. Retry / Focus step: Bring SAP to foreground and wait 300ms
+        try:
+            self.update_status("Focusing SAP Window...")
+            session.ActiveWindow.SetFocus()
+            time.sleep(0.3)
+        except Exception as focus_err:
+            print(f"Could not focus SAP window: {focus_err}")
+            
         self.update_status("Locating active ABAP editor...")
-        editor = self.find_abap_editor(session.ActiveWindow)
         
+        # Search recursively and log control tree
+        log_lines = []
+        editor, log_lines = self.find_abap_editor_recursive(session.ActiveWindow, 0, log_lines)
+        
+        # Save scanned tree structure to debug log
+        log_filename = "sap_tree_debug.log"
+        try:
+            with open(log_filename, "w", encoding="utf-8") as f:
+                f.write(f"Active Window: {getattr(session.ActiveWindow, 'Text', 'None')}\n")
+                f.write("\n".join(log_lines))
+            print(f"Scanned control tree saved to: {os.path.abspath(log_filename)}")
+        except Exception as log_err:
+            print(f"Failed to write log file: {log_err}")
+            
         if not editor:
-            msg = "Could not locate an active ABAP Editor in the current window.\n\n" \
-                  "Please open Transaction SE38/SE80, verify you are in the editor screen, and try again."
+            msg = f"Could not locate an active ABAP Editor in the current window.\n\n" \
+                  f"We scanned the entire screen element tree and saved the results to:\n" \
+                  f"'{os.path.abspath(log_filename)}'\n\n" \
+                  f"Please open Transaction SE38/SE80, verify you are in Edit/Change mode, and try again."
             messagebox.showerror("Editor Not Found", msg)
+            
+            # Show the tree in the text area for self-diagnosis!
+            self.text_area.config(state="normal")
+            self.text_area.delete("1.0", "end")
+            self.text_area.insert("1.0", f"EDITOR DETECTION FAILED.\nScanned Control Tree:\n\n" + "\n".join(log_lines))
+            self.text_area.config(state="disabled")
+            
             self.update_status("ABAP editor not found", is_error=True)
             return
             
